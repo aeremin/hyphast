@@ -26,6 +26,7 @@ export async function loadGraph(): Promise<Graph> {
   const snap = await db().collection("nodes").get();
   return new Graph(snap.docs.map((d) => {
     const data = d.data();
+    const createdMs = data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : 0;
     return {
       id: d.id,
       kind: data.kind,
@@ -38,7 +39,8 @@ export async function loadGraph(): Promise<Graph> {
       blockedBy: data.blockedBy ?? [],
       related: data.related ?? [],
       attachments: data.attachments ?? [],
-      createdMs: data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : 0,
+      createdMs,
+      order: typeof data.order === "number" ? data.order : createdMs,
     };
   }));
 }
@@ -106,6 +108,8 @@ export interface NewNode {
   due?: string | null;
   blockedBy?: string[];
   related?: string[];
+  /** Index among the parent's children (0: first). Default: last. */
+  position?: number;
 }
 
 /**
@@ -152,6 +156,7 @@ export async function createNodes(items: NewNode[], me: string): Promise<GraphNo
       related: [...new Set(links(item.related, "related node"))],
       attachments: [],
       createdMs: now + i,
+      order: now + i,
     });
   }
   const combined = new Graph([...graph.nodes, ...created]);
@@ -173,7 +178,25 @@ export async function createNodes(items: NewNode[], me: string): Promise<GraphNo
     }
   }
 
+  // Place the ones given a position one after another, each among the nodes there so far (the existing
+  // ones and those earlier in the call). The others stay last, in input order.
+  const reordered = new Map<string, number>();
+  const all = new Map([...graph.nodes, ...created].map((n) => [n.id, n]));
+  for (const [i, n] of created.entries()) {
+    const position = items[i].position;
+    if (position === undefined) continue;
+    const orders = new Graph([...graph.nodes, ...created.slice(0, i)]).placeOrders(n.parentId, [n.id], position);
+    for (const [id, order] of orders) {
+      (all.get(id) as GraphNode).order = order;
+      reordered.set(id, order);
+    }
+  }
+
   const batch = db().batch();
+  const createdIds = new Set(created.map((n) => n.id));
+  for (const [id, order] of reordered) {
+    if (!createdIds.has(id)) batch.update(col.doc(id), {order, updatedBy: me, updatedAt: FieldValue.serverTimestamp()});
+  }
   for (const n of created) {
     batch.create(col.doc(n.id), {
       kind: n.kind,
@@ -184,10 +207,11 @@ export async function createNodes(items: NewNode[], me: string): Promise<GraphNo
       due: n.due,
       blockedBy: n.blockedBy,
       related: n.related,
+      ...(n.order !== n.createdMs ? {order: n.order} : {}),
       ...statusFields(n.status),
       createdBy: me,
       updatedBy: me,
-      // Siblings are ordered by createdAt, so keep the order they were given in.
+      // Siblings without an order are ordered by createdAt, so keep the order they were given in.
       createdAt: Timestamp.fromMillis(n.createdMs),
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -204,6 +228,8 @@ export interface NodeUpdate {
   assignee?: string | null;
   due?: string | null;
   parent?: string;
+  /** Index among the (new) parent's other children (0: first). Moving without one puts the node last. */
+  position?: number;
   addBlockedBy?: string[];
   removeBlockedBy?: string[];
   addRelated?: string[];
@@ -234,10 +260,20 @@ export async function updateNodes(updates: NodeUpdate[], me: string): Promise<Gr
     }
     if (u.assignee !== undefined) fields.assignee = n.assignee = resolveAssignee(u.assignee, me, members);
     if (u.due !== undefined) fields.due = n.due = checkDue(u.due);
-    if (u.parent !== undefined) {
-      const err = new Graph([...working.values()]).moveError(n.id, need(u.parent));
-      if (err) throw new UserError(`"${n.title}": ${err}`);
-      fields.parentId = n.parentId = u.parent;
+    if (u.parent !== undefined || u.position !== undefined) {
+      const before = new Graph([...working.values()]);
+      const parentId = u.parent ?? n.parentId;
+      if (u.parent !== undefined) {
+        const err = before.moveError(n.id, need(u.parent));
+        if (err) throw new UserError(`"${n.title}": ${err}`);
+      }
+      const orders = before.placeOrders(parentId, [n.id], u.position ?? Infinity);
+      fields.parentId = n.parentId = parentId;
+      for (const [id, order] of orders) {
+        (working.get(id) as GraphNode).order = order;
+        if (id === n.id) fields.order = order;
+        else touched.set(id, {...(touched.get(id) ?? {}), order});
+      }
     }
     if (u.addBlockedBy || u.removeBlockedBy) {
       const remove = new Set(u.removeBlockedBy ?? []);

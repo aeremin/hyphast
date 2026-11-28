@@ -4,6 +4,7 @@ import {
   addBlocker,
   addRelated,
   deleteSubtree,
+  moveNode,
   removeBlocker,
   removeRelated,
   setStatus,
@@ -20,10 +21,15 @@ export default function NodePanel({
   node,
   onClose,
   onSelect,
+  onMoveUp,
+  onMoveDown,
 }: {
   node: GraphNode;
   onClose: () => void;
   onSelect: (id: string) => void;
+  /** Move among the siblings on screen; undefined when the node is already first/last. */
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
 }) {
   const { graph, members, me } = useWorkspace();
   const [title, setTitle] = useState(node.title);
@@ -57,7 +63,7 @@ export default function NodePanel({
     if (picking === 'blocker') err = addBlocker(me, graph, node.id, n.id);
     if (picking === 'blocks') err = addBlocker(me, graph, n.id, node.id);
     if (picking === 'related') addRelated(me, graph, node.id, n.id);
-    if (picking === 'parent') updateNode(me, node.id, { parentId: n.id });
+    if (picking === 'parent') moveNode(me, graph, node.id, n.id);
     setError(err);
     setPicking(null);
   }
@@ -202,6 +208,26 @@ export default function NodePanel({
         )}
 
         <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-4">
+          {node.kind === 'task' && (
+            <>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={onMoveUp}
+                disabled={!onMoveUp}
+                title="Move up among its siblings (Alt+↑)"
+              >
+                ↑
+              </button>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={onMoveDown}
+                disabled={!onMoveDown}
+                title="Move down among its siblings (Alt+↓)"
+              >
+                ↓
+              </button>
+            </>
+          )}
           {node.kind !== 'area' && (
             <button className="btn btn-secondary btn-sm" onClick={() => setPicking('parent')}>
               Move…
