@@ -21,7 +21,11 @@ Start with get_tree to see the structure and ids, or list_nodes with filter "act
 what can be done next. Files attached to nodes (photos, manuals, receipts...) are listed by get_node
 and read with get_attachment. Create many nodes at once with create_nodes, using "ref" to link new
 nodes to each other. Assignees can be given as "me", an email or a member's name; new tasks are
-assigned to their creator unless told otherwise.`;
+assigned to their creator unless told otherwise.
+
+Children are kept in an order the users choose (get_tree and get_node list them in it); earlier ones
+are usually the ones to do next. New nodes go last unless given a "position"; update_nodes with
+"position" reorders.`;
 
 const MARK: Record<string, string> = {todo: "[ ]", in_progress: "[~]", done: "[x]", dropped: "[-]"};
 
@@ -242,6 +246,9 @@ export function buildServer(me: string): McpServer {
         due: z.string().nullable().optional().describe("YYYY-MM-DD"),
         blockedBy: z.array(z.string()).optional().describe("Ids or refs of nodes that must be finished first"),
         related: z.array(z.string()).optional().describe("Ids or refs of related nodes"),
+        position: z.number().int().min(0).optional()
+          .describe("Index among the parent's children, counting nodes created earlier in the call " +
+            "(0 = first). Default: last"),
       })).min(1),
     },
   }, ({nodes}) => run(async () => {
@@ -256,7 +263,8 @@ export function buildServer(me: string): McpServer {
   server.registerTool("update_nodes", {
     title: "Update nodes",
     description: "Change one or many nodes: status (e.g. mark done), title, notes, assignee, due date, parent " +
-      "(move), and add/remove dependency or related links. Only the given fields change.",
+      "(move), position among siblings, and add/remove dependency or related links. Only the given fields " +
+      "change. Updates apply in sequence.",
     inputSchema: {
       updates: z.array(z.object({
         id: z.string(),
@@ -265,7 +273,9 @@ export function buildServer(me: string): McpServer {
         status: status.optional(),
         assignee: z.string().nullable().optional().describe("null to unassign"),
         due: z.string().nullable().optional().describe("YYYY-MM-DD, or null to clear"),
-        parent: z.string().optional().describe("Move under this node"),
+        parent: z.string().optional().describe("Move under this node (as its last child unless position is given)"),
+        position: z.number().int().min(0).optional()
+          .describe("Move to this index among the other children of its (new) parent: 0 = first"),
         addBlockedBy: z.array(z.string()).optional(),
         removeBlockedBy: z.array(z.string()).optional(),
         addRelated: z.array(z.string()).optional(),

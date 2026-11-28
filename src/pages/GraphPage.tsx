@@ -11,9 +11,9 @@ import {
   type Edge,
   type FinalConnectionState,
 } from '@xyflow/react';
-import { isOpen, type Graph, type GraphNode } from '../lib/model';
+import { Graph, isOpen, type GraphNode } from '../lib/model';
 import { computeVisible } from '../lib/layout';
-import { addBlocker, addRelated, createNode, deleteSubtree, setStatus } from '../lib/nodes';
+import { addBlocker, addRelated, createNode, deleteSubtree, insertNodes, reorderNode, setStatus } from '../lib/nodes';
 import { initials, memberName, useWorkspace } from '../context/WorkspaceContext';
 import TaskNode, { GraphActionsContext, type GraphActions, type TaskFlowNode } from '../components/TaskNode';
 import NodePanel from '../components/NodePanel';
@@ -22,6 +22,14 @@ import Sidebar from '../components/Sidebar';
 const nodeTypes = { task: TaskNode };
 
 type LinkMode = 'blocks' | 'related';
+
+/** Quick add: new children of `parentId`, at the end or (for siblings, from Enter) right after `afterId`. */
+interface Adding {
+  parentId: string;
+  afterId: string | null;
+  /** Where the box stays until `afterId` (a node just added) shows up. */
+  hostId?: string;
+}
 
 interface ViewState {
   showClosed: boolean;
@@ -89,7 +97,8 @@ function GraphView() {
   const [params, setParams] = useSearchParams();
   const selectedId = params.get('node');
   const [view, setView] = useView();
-  const [adding, setAdding] = useState<string | null>(null);
+  const [adding, setAdding] = useState<Adding | null>(null);
+  // The node the quick-add box hangs below.
   const [search, setSearch] = useState('');
   const [assignee, setAssignee] = useState('all');
   const [toast, setToast] = useState<string | null>(null);
@@ -97,6 +106,8 @@ function GraphView() {
   const [showHelp, setShowHelp] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const rf = useReactFlow();
+  // What quick add last wrote, until the snapshot brings it back (typing fast can beat it).
+  const justAdded = useRef<GraphNode[]>([]);
   const wrapper = useRef<HTMLDivElement>(null);
 
   // The project comes from the URL, else the selected node's project (links from the Next page),
@@ -117,6 +128,12 @@ function GraphView() {
     [graph, view.showClosed, collapsed, projectId],
   );
   const selected = graph.get(selectedId);
+  // The node the quick-add box hangs below.
+  const addingAt = !adding
+    ? null
+    : adding.afterId && visible.byId.has(adding.afterId)
+      ? adding.afterId
+      : (adding.hostId ?? adding.parentId);
 
   const flash = useCallback((message: string) => {
     setToast(message);
@@ -177,16 +194,48 @@ function GraphView() {
         if (n) setStatus(me, id, isOpen(n.status) ? 'done' : 'todo');
       },
       startAdd: (id) => {
-        setAdding(id);
+        setAdding({ parentId: id, afterId: null });
         setView((v) => ({ ...v, collapsed: v.collapsed.filter((c) => c !== id) }));
       },
       stopAdd: () => setAdding(null),
       addChildren: (parentId, titles) => {
         const parent = graph.get(parentId);
-        if (parent) titles.forEach((t, i) => createNode(me, parent, t, i));
+        if (!parent) return;
+        const afterId = adding?.parentId === parentId ? adding.afterId : null;
+        if (!afterId) {
+          titles.forEach((t, i) => createNode(me, parent, t, i));
+          return;
+        }
+        // Insert after the sibling, then keep going after the last new one, so the box follows them down.
+        const stale = justAdded.current.filter((w) => graph.get(w.id)?.order !== w.order);
+        const staleIds = new Set(stale.map((w) => w.id));
+        const g = stale.length ? new Graph([...graph.nodes.filter((n) => !staleIds.has(n.id)), ...stale]) : graph;
+        const index = g.children(parentId).findIndex((c) => c.id === afterId) + 1;
+        const written = insertNodes(me, g, parent, titles, index || Infinity);
+        justAdded.current = written;
+        setAdding({ parentId, afterId: written[titles.length - 1].id, hostId: addingAt ?? undefined });
       },
     }),
-    [graph, me, setView, toggleCollapse],
+    [adding, addingAt, graph, me, setView, toggleCollapse],
+  );
+
+  /** Moves a node one place up (-1) or down (1) among its siblings on screen; false if it can't move. */
+  const shift = useCallback(
+    (id: string, step: -1 | 1, dryRun = false) => {
+      const n = graph.get(id);
+      if (!n || id === projectId) return false;
+      const all = graph.children(n.parentId);
+      const shownSiblings = all.filter((s) => s.id === id || visible.byId.has(s.id));
+      const target = shownSiblings[shownSiblings.findIndex((s) => s.id === id) + step];
+      if (!target) return false;
+      if (dryRun) return true;
+      const others = all.filter((c) => c.id !== id);
+      const at = others.findIndex((c) => c.id === target.id);
+      reorderNode(me, graph, id, step < 0 ? at : at + 1);
+      setCenterTarget(id);
+      return true;
+    },
+    [graph, me, projectId, visible],
   );
 
   // Keep a node centred after it was selected from the panel, search, keyboard or a link.
@@ -224,7 +273,7 @@ function GraphView() {
           draggable: false,
           selected: n.id === selectedId,
           // The quick-add box hangs below its node; lift that node above the ones under it.
-          zIndex: adding === n.id ? 1000 : undefined,
+          zIndex: addingAt === n.id ? 1000 : undefined,
           data: {
             node: n,
             hasChildren:
@@ -239,11 +288,11 @@ function GraphView() {
             assigneeName: name,
             dimmed: (!!query && !highlighted) || filteredOut,
             highlighted,
-            adding: adding === n.id,
+            adding: addingAt === n.id ? graph.get(adding?.parentId) : null,
           },
         };
       }),
-    [visible, graph, members, collapsed, selectedId, query, assignee, adding, view.showClosed],
+    [visible, graph, members, collapsed, selectedId, query, assignee, adding, addingAt, view.showClosed],
   );
 
   const edges: Edge[] = useMemo(() => {
@@ -331,7 +380,15 @@ function GraphView() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       const t = e.target as HTMLElement;
-      if (t.closest('input, textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (t.closest('input, textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey) return;
+      if (e.altKey) {
+        // Alt+↑/↓ moves the selected node among its siblings.
+        if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && selected && visible.byId.has(selected.id)) {
+          e.preventDefault();
+          shift(selected.id, e.key === 'ArrowUp' ? -1 : 1);
+        }
+        return;
+      }
       if (e.key === '?') return setShowHelp((s) => !s);
       if (e.key === 'Escape') {
         if (adding !== null) setAdding(null);
@@ -366,7 +423,8 @@ function GraphView() {
           break;
         case 'Enter':
           e.preventDefault();
-          actions.startAdd(isRoot ? n.id : (n.parentId as string));
+          if (isRoot) actions.startAdd(n.id);
+          else setAdding({ parentId: n.parentId as string, afterId: n.id });
           break;
         case ' ':
           e.preventDefault();
@@ -413,7 +471,7 @@ function GraphView() {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [actions, adding, collapsed, graph, me, project, projectId, select, selected, showHelp, toggleCollapse, visible]);
+  }, [actions, adding, collapsed, graph, me, project, projectId, select, selected, shift, showHelp, toggleCollapse, visible]);
 
   const area = project ? graph.parent(project) : null;
   const sidebar = (
@@ -519,7 +577,13 @@ function GraphView() {
           </div>
           {selected && (
             <div className="h-[55vh] shrink-0 border-t border-slate-200 md:h-full md:w-96 md:border-t-0 md:border-l">
-              <NodePanel node={selected} onClose={() => select(null)} onSelect={select} />
+              <NodePanel
+                node={selected}
+                onClose={() => select(null)}
+                onSelect={select}
+                onMoveUp={shift(selected.id, -1, true) ? () => shift(selected.id, -1) : undefined}
+                onMoveDown={shift(selected.id, 1, true) ? () => shift(selected.id, 1) : undefined}
+              />
             </div>
           )}
         </div>
@@ -639,7 +703,8 @@ function Toolbar(props: {
 
 const SHORTCUTS: [string, string][] = [
   ['Tab', 'Add a child to the selected node (or to the project)'],
-  ['Enter', 'Add a sibling'],
+  ['Enter', 'Add a sibling below'],
+  ['Alt ↑ ↓', 'Move up / down among siblings'],
   ['Space', 'Toggle done'],
   ['← → ↑ ↓', 'Move around the tree (→ expands)'],
   ['C', 'Collapse / expand'],

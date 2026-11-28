@@ -45,6 +45,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setNodes(
           snap.docs.map((d) => {
             const data = d.data({ serverTimestamps: 'estimate' });
+            const createdMs = data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : Date.now();
             return {
               id: d.id,
               kind: data.kind,
@@ -57,7 +58,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               blockedBy: data.blockedBy ?? [],
               related: data.related ?? [],
               attachments: data.attachments ?? [],
-              createdMs: data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : Date.now(),
+              createdMs,
+              order: typeof data.order === 'number' ? data.order : createdMs,
             };
           }),
         );

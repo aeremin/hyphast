@@ -15,7 +15,8 @@ export interface TaskNodeData extends Record<string, unknown> {
   assigneeName: string;
   dimmed: boolean;
   highlighted: boolean;
-  adding: boolean;
+  /** Set when the quick-add box hangs below this node: the parent of what it adds. */
+  adding: GraphNode | null;
 }
 
 export type TaskFlowNode = Node<TaskNodeData, 'task'>;
@@ -162,7 +163,7 @@ function TaskNodeView({ data, selected }: NodeProps<TaskFlowNode>) {
           + {node.kind === 'area' ? 'project' : node.kind === 'project' ? 'task' : 'subtask'}
         </button>
       )}
-      {data.adding && <QuickAdd parent={node} />}
+      {data.adding && <QuickAdd parent={data.adding} />}
     </div>
   );
 }
@@ -196,6 +197,7 @@ export function QuickAdd({ parent, className = '' }: { parent: GraphNode | null;
 
   return (
     <div
+      data-quick-add
       className={`nodrag nopan nowheel absolute top-full left-0 z-20 mt-2 w-72 rounded-lg border border-violet-300 bg-white p-2 text-slate-900 shadow-lg ${className}`}
       onClick={(e) => e.stopPropagation()}
     >
@@ -206,7 +208,11 @@ export function QuickAdd({ parent, className = '' }: { parent: GraphNode | null;
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={onKeyDown}
-        onBlur={() => !value.trim() && actions.stopAdd()}
+        onBlur={() => {
+          // When the box moves below a node just added, the new box takes the focus; only close if nothing did.
+          if (value.trim()) return;
+          setTimeout(() => !document.activeElement?.closest('[data-quick-add]') && actions.stopAdd());
+        }}
         onPaste={(e) => {
           const text = e.clipboardData.getData('text');
           if (!text.includes('\n')) return;

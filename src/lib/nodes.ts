@@ -28,13 +28,19 @@ function report(err: unknown) {
 }
 
 /**
- * Creates a child of `parent` (an area when parent is null) and returns its id. Siblings are ordered
- * by createdAt, which is set on the client so that nodes created together keep their `order`.
+ * Creates a child of `parent` (an area when parent is null) and returns its id. Siblings without an
+ * `order` are ordered by createdAt, which is set on the client so that nodes created together keep
+ * their `offset`.
  */
-export function createNode(me: string, parent: GraphNode | null, title: string, order = 0) {
+export function createNode(me: string, parent: GraphNode | null, title: string, offset = 0) {
   const ref = doc(nodesCol);
+  setDoc(ref, newNode(me, parent, title, offset)).catch(report);
+  return ref.id;
+}
+
+function newNode(me: string, parent: GraphNode | null, title: string, offset: number, order?: number) {
   const kind = childKind(parent);
-  setDoc(ref, {
+  return {
     kind,
     title: title.trim(),
     notes: '',
@@ -45,12 +51,60 @@ export function createNode(me: string, parent: GraphNode | null, title: string, 
     due: null,
     blockedBy: [],
     related: [],
+    ...(order === undefined ? {} : { order }),
     createdBy: me,
-    createdAt: Timestamp.fromMillis(Date.now() + order),
+    createdAt: Timestamp.fromMillis(Date.now() + offset),
     completedAt: null,
     ...meta(me),
-  }).catch(report);
-  return ref.id;
+  };
+}
+
+/**
+ * Creates children of `parent` with these titles, in this order, at `index` among its current
+ * children (past the end: last). Returns the new nodes, then any siblings whose order changed.
+ */
+export function insertNodes(me: string, graph: Graph, parent: GraphNode, titles: string[], index: number) {
+  const refs = titles.map(() => doc(nodesCol));
+  const orders = graph.placeOrders(parent.id, refs.map((r) => r.id), index);
+  const batch = writeBatch(db);
+  const written: GraphNode[] = refs.map((ref, i) => {
+    const fields = newNode(me, parent, titles[i], i, orders.get(ref.id));
+    batch.set(ref, fields);
+    const createdMs = fields.createdAt.toMillis();
+    return { ...fields, id: ref.id, attachments: [], createdMs, order: fields.order ?? createdMs } as GraphNode;
+  });
+  for (const [id, order] of orders) {
+    const n = graph.get(id);
+    if (!n) continue;
+    batch.update(doc(nodesCol, id), { order, ...meta(me) });
+    written.push({ ...n, order });
+  }
+  batch.commit().catch(report);
+  return written;
+}
+
+/** Moves `id` to `index` among its siblings (counted without it). */
+export function reorderNode(me: string, graph: Graph, id: string, index: number) {
+  const n = graph.get(id);
+  if (!n) return;
+  writeOrders(me, graph.placeOrders(n.parentId, [id], index));
+}
+
+/** Moves `id` under another parent, as its last child. */
+export function moveNode(me: string, graph: Graph, id: string, parentId: string) {
+  const orders = graph.placeOrders(parentId, [id], Infinity);
+  const batch = writeBatch(db);
+  batch.update(doc(nodesCol, id), { parentId, order: orders.get(id) ?? (graph.get(id) as GraphNode).order, ...meta(me) });
+  orders.delete(id);
+  for (const [other, order] of orders) batch.update(doc(nodesCol, other), { order, ...meta(me) });
+  batch.commit().catch(report);
+}
+
+function writeOrders(me: string, orders: Map<string, number>) {
+  if (!orders.size) return;
+  const batch = writeBatch(db);
+  for (const [id, order] of orders) batch.update(doc(nodesCol, id), { order, ...meta(me) });
+  batch.commit().catch(report);
 }
 
 export type NodePatch = Partial<Pick<GraphNode, 'title' | 'notes' | 'status' | 'assignee' | 'due' | 'parentId'>>;

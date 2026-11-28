@@ -63,6 +63,8 @@ export interface NodeFields {
   related: string[];
   /** Files attached to this node; may be missing on older nodes. */
   attachments?: Attachment[];
+  /** Position among siblings (any number, lower first). Optional: nodes without one sort by createdAt. */
+  order?: number;
   createdBy: string;
   updatedBy: string;
   createdAt: unknown;
@@ -76,8 +78,10 @@ export interface GraphNode extends Pick<
 > {
   id: string;
   attachments: Attachment[];
-  /** Milliseconds since epoch; used to keep sibling order stable. */
+  /** Milliseconds since epoch. */
   createdMs: number;
+  /** Sibling order: the stored `order`, else createdMs (so new nodes go last). */
+  order: number;
 }
 
 export function isOpen(status: NodeStatus): boolean {
@@ -110,7 +114,8 @@ export class Graph {
   private readonly relatedTo = new Map<string, Set<string>>();
 
   constructor(nodes: GraphNode[]) {
-    const sorted = [...nodes].sort((a, b) => a.createdMs - b.createdMs || a.id.localeCompare(b.id));
+    const sorted = [...nodes].sort((a, b) =>
+      a.order - b.order || a.createdMs - b.createdMs || a.id.localeCompare(b.id));
     for (const n of sorted) this.byId.set(n.id, n);
     for (const n of sorted) {
       // Orphans (parent deleted elsewhere) show up as roots rather than vanishing.
@@ -242,6 +247,40 @@ export class Graph {
       return "Can't move a node under itself";
     }
     return parentError(n.kind, parent);
+  }
+
+  /**
+   * Order values that put `ids` (existing or new nodes, in that sequence) among the children of
+   * `parentId` at `index`, counted among the other children (0: first; past the end: last). Usually only
+   * the given nodes get a value between their neighbours; when there's no room left between them, all
+   * the children are renumbered. Returns only the values that change.
+   */
+  placeOrders(parentId: string | null, ids: string[], index: number): Map<string, number> {
+    const moving = new Set(ids);
+    const others = this.children(parentId).filter((c) => !moving.has(c.id));
+    const at = Math.max(0, Math.min(others.length, Math.floor(index)));
+    const prev = others[at - 1]?.order;
+    const next = others[at]?.order;
+    const k = ids.length;
+    const orders = ids.map((_, j) => {
+      if (prev === undefined && next === undefined) return j;
+      if (prev === undefined) return (next as number) - k + j;
+      if (next === undefined) return prev + 1 + j;
+      return prev + ((next - prev) * (j + 1)) / (k + 1);
+    });
+    const fits = orders.every((o, j) =>
+      (j === 0 ? prev === undefined || o > prev : o > orders[j - 1]) && (next === undefined || o < next));
+    const out = new Map<string, number>();
+    if (fits) {
+      ids.forEach((id, j) => out.set(id, orders[j]));
+    } else {
+      const all = [...others.slice(0, at).map((c) => c.id), ...ids, ...others.slice(at).map((c) => c.id)];
+      all.forEach((id, j) => out.set(id, j));
+    }
+    for (const [id, o] of out) {
+      if (this.get(id)?.order === o) out.delete(id);
+    }
+    return out;
   }
 
   /** Counts of open/total tasks below `id`. */

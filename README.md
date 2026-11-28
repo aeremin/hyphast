@@ -11,8 +11,10 @@ React Flow and Firebase (Authentication, Cloud Firestore, Cloud Storage, Cloud F
     **Show done** is on. Collapsed sections and nodes and the last project are remembered per device
   - Quick add: select a node and press <kbd>Tab</kbd> (or hover and click **+ task**), type, <kbd>Enter</kbd>,
     type the next one… Pasting a list adds one child per line
-  - Keyboard: arrows move around the tree, <kbd>Enter</kbd> adds a sibling, <kbd>Space</kbd> toggles done,
-    <kbd>C</kbd> collapses, <kbd>/</kbd> searches, <kbd>?</kbd> lists everything
+  - Keyboard: arrows move around the tree, <kbd>Enter</kbd> adds a sibling right below, <kbd>Space</kbd> toggles
+    done, <kbd>C</kbd> collapses, <kbd>/</kbd> searches, <kbd>?</kbd> lists everything
+  - Reorder subtasks with <kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> or the ↑ ↓ buttons in the side panel (e.g. to
+    put the next ones on top); new nodes go last, moved ones last under their new parent
 - **Dependencies** ("blocked by"): drag from a node's orange dot onto another node. Open dependencies are
   dashed orange arrows; blocked tasks are amber. Dependency cycles are refused
 - **Related** links: same drag with the link mode set to **Related**; drawn as dotted lines
@@ -51,7 +53,7 @@ Clients that can't send headers (e.g. claude.ai custom connectors) can put the t
 | `get_node` | One node with notes, attachments, children, blockers, what it blocks, related nodes |
 | `get_attachment` | Contents of an attached file (images as images, text as text, others as a resource; up to 10 MB) |
 | `create_nodes` | Create many nodes in one call; `ref`s let new nodes be parents/blockers of each other |
-| `update_nodes` | Status, title, notes, assignee, due, move, add/remove dependencies and related links |
+| `update_nodes` | Status, title, notes, assignee, due, move, reorder (`position`), add/remove dependencies and related links |
 | `delete_nodes` | Permanent delete (`recursive` for subtrees); prefer status `done`/`dropped` |
 
 Tokens are stored as SHA-256 hashes in `apiTokens/{hash}`; revoking one on the Settings page deletes it.
@@ -140,7 +142,8 @@ nodes/{id}
   blockedBy: [node ids that must be finished first]
   related: [node ids]  (undirected; stored on one side)
   attachments: [{id, name, size, contentType, uploadedBy, uploadedAt (ms)}]  (optional)
-  createdBy, updatedBy (emails), createdAt (orders siblings), updatedAt, completedAt
+  order: number, optional — sibling position, lower first; without it, createdAt (ms) stands in
+  createdBy, updatedBy (emails), createdAt, updatedAt, completedAt
 
 members/{email}       name, photoURL, addedBy, addedAt
 apiTokens/{sha256}    email, name, createdAt, lastUsedAt

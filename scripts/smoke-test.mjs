@@ -128,7 +128,10 @@ await check('rules: invalid nodes are rejected', async () => {
   await denied(setDoc(doc(owner, 'nodes', 'bad-field'), node({ extra: 1 }, OWNER)));
   await denied(setDoc(doc(owner, 'nodes', 'bad-parent'), node({ kind: 'task' }, OWNER)));
   await denied(setDoc(doc(owner, 'nodes', 'spoofed'), node({ updatedBy: 'someone@example.com' }, OWNER)));
+  await denied(setDoc(doc(owner, 'nodes', 'bad-order'), node({ order: 'first' }, OWNER)));
 });
+await check('rules: nodes may have a numeric order', () =>
+  setDoc(doc(owner, 'nodes', `${areaId}-ordered`), node({ title: 'Ordered area', order: 1.5 }, OWNER)));
 await check('rules: members can create their own API token', () =>
   setDoc(doc(owner, 'apiTokens', createHash('sha256').update(token).digest('hex')), {
     email: OWNER,
@@ -206,6 +209,26 @@ await check('mcp: create_nodes writes to Firestore', async () => {
 await check('mcp: get_tree shows the new nodes', async () => {
   const text = await callTool('get_tree', {}, token);
   for (const t of ['Smoke area', 'Smoke project', 'Smoke task']) assert(text.includes(t), `missing "${t}":\n${text}`);
+});
+await check('mcp: positions order siblings', async () => {
+  const titles = async () => {
+    const text = await callTool('get_tree', {}, token);
+    return ['Smoke task', 'Second task', 'First task'].sort((a, b) => text.indexOf(a) - text.indexOf(b));
+  };
+  const project = /PROJECT: Smoke project .*?#(\S+)/.exec(await callTool('get_tree', {}, token))[1];
+  // "First task" goes on top, counting "Second task" created just before it in the same call.
+  const out = await callTool('create_nodes', {
+    nodes: [
+      { ref: 's', title: 'Second task', parent: project },
+      { title: 'First task', parent: project, position: 0 },
+    ],
+  }, token);
+  let order = await titles();
+  assert(order.join() === 'First task,Smoke task,Second task', `after create: ${order}`);
+  const second = JSON.parse(out).created.find((c) => c.ref === 's').id;
+  await callTool('update_nodes', { updates: [{ id: second, position: 0 }] }, token);
+  order = await titles();
+  assert(order.join() === 'Second task,First task,Smoke task', `after update: ${order}`);
 });
 await check('mcp: list_nodes actionable', async () => {
   const text = await callTool('list_nodes', { filter: 'actionable' }, token);
